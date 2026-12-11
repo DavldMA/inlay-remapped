@@ -1,5 +1,13 @@
 # Changelog
 
+## 2.0.0 — Inlay Remapped: rebind every button and shortcut
+
+**New**
+- **Inlay Remapped.** New name and a refreshed icon: the lit key has moved to a new spot.
+- **Shortcuts.** Settings → Device → Shortcuts lets you rebind every hold-RT combo: jump word left and right, accent, undo and switch language, plus new ones that start off: redo, select all, copy, cut, paste, copied texts, delete word, voice typing and Inlay settings. Pick one, then press the button to use with RT. A shortcut moved onto a button another one had swaps with it; its own button again turns it off. The RT hints and the Button guide follow your shortcuts. Saved in settings.json as `shortcuts`, and included in Back up and restore.
+- **Automatic releases.** Raising the version on main builds, signs and publishes the APK on GitHub.
+- **Button mapping.** Settings → Device → Button mapping puts any keyboard function on the button you want, like a game's controls: pick a function (Backspace, say), then press the button for it. The button that had it takes the other one's old function, so nothing is ever lost. Twelve functions: type, close, backspace, space, cursor left and right, symbols, shift, select text, enter, resize and take suggestion. The D-pad stays fixed and cancels while Settings waits. The keyboard's button hints follow the mapping; Settings and the tour keep the buttons as they are. Reset button mapping puts everything back. Saved in settings.json as `button_remap`, and included in Back up and restore.
+
 ## 1.3.0 — Split keyboard, your own buttons and a new tour
 
 A new welcome tour that teaches every button by typing, a split keyboard for wide screens, and a setup that learns any controller's buttons. Plus quick symbols, Find in Settings, voice typing, each app's language remembered, and backups.

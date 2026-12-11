@@ -204,6 +204,7 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
         // behind it. Every other theme paints its own solid background, so nothing changes there.
         window.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
         return KeyGridView(this).also { view ->
+            view.followsRemap = true                    // the real keyboard's hints show the mapped buttons
             view.listener = this
             view.feedback = feedback
             view.applySettings(settings.forControls(Controls.of(this@GridKeyboardService, settings)))
@@ -405,6 +406,8 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
         ltHeld = false
         rightTriggerDown = false
         leftTriggerDown = false
+        movedTriggersDown.clear()
+        shortcutsDown.clear()
         gridView?.setHeldShift(false)
     }
 
@@ -815,16 +818,52 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
         }
     }
 
-    private fun startCursor(dir: Int) {
+    private fun startCursor(dir: Int, words: Boolean = false) {
         cursorRepeater.start(
             firstDelay = CURSOR_DELAY_MS,
             intervalFor = { n -> max(CURSOR_FASTEST_MS, CURSOR_START_MS - n * 8L) }
         ) {
-            if (r2Held) {
-                r2UsedAsModifier = true
+            if (words) {
                 if (!atTextEdge(dir)) { feedback.move(); jumpWord(dir) }
             } else if (moveCursor(dir)) feedback.move()
         }
+    }
+
+    /** Shortcut keys still held, so their repeats and let-go do nothing else. */
+    private val shortcutsDown = HashMap<Int, Shortcut>()
+
+    /** Runs the shortcut on [key] (a function, after Button mapping). Null when there's none, or it can't work here. */
+    private fun runShortcut(key: Int): Shortcut? {
+        val s = settings.shortcutKeys.shortcutFor(key) ?: return null
+        if (s == Shortcut.UNDO && !settings.undoCombo) return null
+        if (s == Shortcut.LANGUAGE && settings.languages.size <= 1) return null
+        r2UsedAsModifier = true
+        when (s) {
+            Shortcut.WORD_LEFT -> startCursor(-1, words = true)
+            Shortcut.WORD_RIGHT -> startCursor(1, words = true)
+            Shortcut.ACCENT -> cycleAccent()
+            Shortcut.UNDO -> undo()
+            Shortcut.LANGUAGE -> switchLanguage()
+            Shortcut.REDO -> {
+                currentInputConnection?.let { TextOps.redo(it) }
+                feedback.on()
+                scheduleAppSync()
+            }
+            Shortcut.SELECT_ALL -> selectAll()
+            Shortcut.COPY -> { feedback.on(); onTool(Tool.COPY) }
+            Shortcut.CUT -> { feedback.delete(); onTool(Tool.CUT) }
+            Shortcut.PASTE -> { feedback.on(); onTool(Tool.PASTE) }
+            Shortcut.CLIPBOARD -> { feedback.on(); onTool(Tool.HISTORY) }
+            Shortcut.DELETE_WORD -> {
+                currentInputConnection?.let { TextOps.deleteWordBefore(it) }
+                feedback.delete()
+                if (selecting) exitSelectMode(collapse = false)
+                scheduleAppSync()
+            }
+            Shortcut.VOICE -> onTool(Tool.VOICE)
+            Shortcut.SETTINGS -> onTool(Tool.SETTINGS)
+        }
+        return s
     }
 
     // =====================================================================
@@ -869,11 +908,56 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
     // =====================================================================
     // Face buttons are turned into their positions as they arrive (FaceButtons); what isn't ours goes on
     // to the app exactly as the device sent it.
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean =
-        keyDown(FaceButtons.code(keyCode, event.deviceId), event, keyCode)
+    // Button mapping (ButtonRemap) comes after that: a press does the function its button is mapped to.
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        val code = FaceButtons.code(keyCode, event.deviceId)
+        if (isMovedTrigger(code) && gridView != null && isInputViewShown) {
+            if (event.repeatCount > 0 || !movedTrigger(code, true)) return true
+        }
+        return keyDown(roleOf(code), event, keyCode)
+    }
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean =
-        keyUp(FaceButtons.code(keyCode, event.deviceId), event, keyCode)
+    override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
+        val code = FaceButtons.code(keyCode, event.deviceId)
+        if (isMovedTrigger(code) && gridView != null && isInputViewShown && !movedTrigger(code, false)) return true
+        return keyUp(roleOf(code), event, keyCode)
+    }
+
+    /** The function a press does after mapping (ButtonRemap); anything that can't be mapped comes back as it is. */
+    private fun roleOf(code: Int): Int = settings.remap.role(code)
+
+    /** A trigger mapped to another function (a trigger keeping its own goes the old way, untouched). */
+    private fun isMovedTrigger(code: Int) =
+        (code == KeyEvent.KEYCODE_BUTTON_L2 || code == KeyEvent.KEYCODE_BUTTON_R2) && roleOf(code) != code
+
+    // Many controllers send a trigger twice, as a button and as an axis. LT and RT's own jobs already take one and
+    // ignore the other; a trigger doing another function (Backspace, say) must too, or it would delete twice.
+    private val movedTriggersDown = mutableSetOf<Int>()
+    private val movedTriggerUpAt = HashMap<Int, Long>()
+
+    /** True when this down (or up) of a mapped trigger is the first of its pair and should act. */
+    private fun movedTrigger(button: Int, down: Boolean): Boolean {
+        val now = SystemClock.uptimeMillis()
+        return if (down) {
+            if (button in movedTriggersDown || now - (movedTriggerUpAt[button] ?: 0L) < TRIGGER_DEDUPE_MS) false
+            else { movedTriggersDown += button; true }
+        } else {
+            if (!movedTriggersDown.remove(button)) false else { movedTriggerUpAt[button] = now; true }
+        }
+    }
+
+    /** A trigger pulled or let go (joystick signal): its own job as before, or the function it's mapped to. */
+    private fun triggerRole(button: Int, down: Boolean) {
+        if (!isMovedTrigger(button)) {
+            if (button == KeyEvent.KEYCODE_BUTTON_L2) { if (down) onL2() else ltUp() }
+            else { if (down) r2Down() else r2Up() }
+            return
+        }
+        if (!movedTrigger(button, down)) return
+        val now = SystemClock.uptimeMillis()
+        val event = KeyEvent(now, now, if (down) KeyEvent.ACTION_DOWN else KeyEvent.ACTION_UP, button, 0)
+        if (down) keyDown(roleOf(button), event, button) else keyUp(roleOf(button), event, button)
+    }
 
     private fun keyDown(keyCode: Int, event: KeyEvent, rawCode: Int): Boolean {
         val grid = gridView
@@ -883,6 +967,12 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
 
         // Accents open: any button except the D-pad, A and B types what's showing, then does its usual job
         if (first && grid.isAccentsOpen() && keyCode !in ACCENT_KEYS) grid.commitAccents()
+
+        // LT's shortcut is taken in onL2, which its joystick signal reaches without coming through here
+        if (r2Held && keyCode != KeyEvent.KEYCODE_BUTTON_L2 && !grid.isClipsOpen()) {
+            if (!first && keyCode in shortcutsDown) return true
+            if (first) runShortcut(keyCode)?.let { shortcutsDown[keyCode] = it; return true }
+        }
 
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> if (first) startNav(0, -1, fromStick = false)
@@ -900,10 +990,7 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
             KeyEvent.KEYCODE_BUTTON_X -> if (first) onXButton(grid)
             KeyEvent.KEYCODE_BUTTON_Y -> if (first) {
                 if (grid.isClipsOpen()) pinFocusedClip(grid)
-                else if (r2Held) {
-                    r2UsedAsModifier = true
-                    cycleAccent()
-                } else {
+                else {
                     feedback.space()
                     onText(" ")
                 }
@@ -946,6 +1033,10 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
 
     private fun keyUp(keyCode: Int, event: KeyEvent, rawCode: Int): Boolean {
         if (gridView == null || !isInputViewShown) return super.onKeyUp(rawCode, event)
+        shortcutsDown.remove(keyCode)?.let {
+            if (it == Shortcut.WORD_LEFT || it == Shortcut.WORD_RIGHT) cursorRepeater.stop()
+            return true
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> stopNav()
@@ -978,10 +1069,6 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
                 if (r.undone) feedback.on() else feedback.delete()
                 handler.removeCallbacks(clipTick)
                 if (clipRemoval.pending != null) handler.postDelayed(clipTick, ClipRemoval.TICK_MS)
-            }
-            r2Held && settings.undoCombo -> {
-                r2UsedAsModifier = true
-                undo()
             }
             else -> startDelete()
         }
@@ -1024,12 +1111,7 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
         if (now - lastL2Time < TRIGGER_DEDUPE_MS) return
         lastL2Time = now
         gridView?.commitAccents()
-        // Hold RT + LT: next language (when more than one is picked in Settings)
-        if (r2Held && settings.languages.size > 1) {
-            r2UsedAsModifier = true
-            switchLanguage()
-            return
-        }
+        if (r2Held && runShortcut(KeyEvent.KEYCODE_BUTTON_L2) != null) return
         ltHeld = true
         ltUsed = false
         gridView?.quickLayerStart()
@@ -1110,17 +1192,17 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
         val rt = max(axis(MotionEvent.AXIS_RTRIGGER), axis(MotionEvent.AXIS_GAS))
         if (!leftTriggerDown && lt > TRIGGER_PRESS) {
             leftTriggerDown = true
-            onL2()
+            triggerRole(KeyEvent.KEYCODE_BUTTON_L2, true)
         } else if (leftTriggerDown && lt < TRIGGER_RELEASE) {
             leftTriggerDown = false
-            ltUp()
+            triggerRole(KeyEvent.KEYCODE_BUTTON_L2, false)
         }
         if (!rightTriggerDown && rt > TRIGGER_PRESS) {
             rightTriggerDown = true
-            r2Down()
+            triggerRole(KeyEvent.KEYCODE_BUTTON_R2, true)
         } else if (rightTriggerDown && rt < TRIGGER_RELEASE) {
             rightTriggerDown = false
-            r2Up()
+            triggerRole(KeyEvent.KEYCODE_BUTTON_R2, false)
         }
     }
 
