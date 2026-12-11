@@ -14,7 +14,7 @@ class ButtonMapRow(
     /** The button that does it now. */
     private val button: Int,
     private val onPress: (ButtonMapRow) -> Unit
-) : SettingRow(context, ButtonRemap.rowTitle(job), detail(job)) {
+) : SettingRow(context, ButtonRemap.rowTitle(job), detail(job)), ListensForButton {
 
     private val title = ButtonRemap.rowTitle(job)
 
@@ -24,7 +24,7 @@ class ButtonMapRow(
         Design.TYPE_CAPTION, SettingsStyle.textSecondary, badgeScale = Design.BADGE_ROW))
 
     /** Waiting for a button (true), or back to showing the one it's on (false). */
-    fun listen(on: Boolean) {
+    override fun listen(on: Boolean) {
         if (on) {
             setTexts(title, "Press the button for ${ButtonRemap.name(job).lowercase()}. The D-pad cancels")
             setControl(TextView(context).apply {
@@ -45,4 +45,9 @@ class ButtonMapRow(
     private companion object {
         fun detail(job: Int) = ButtonRemap.DETAILS.getOrNull(ButtonRemap.BUTTONS.indexOf(job)) ?: ""
     }
+}
+
+interface ListensForButton {
+    val rowTitle: String
+    fun listen(on: Boolean)
 }

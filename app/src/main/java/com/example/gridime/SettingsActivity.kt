@@ -274,24 +274,37 @@ class SettingsActivity : Activity() {
     // Only the keyboard follows this; Settings and the tour keep the buttons as they are, so it can always be undone here.
     private fun mapRows(): List<SettingRow> {
         val r = settings.remap
-        return ButtonRemap.BUTTONS.map { job -> ButtonMapRow(this, job, r.buttonFor(job)) { row -> startMapping(row) } } +
+        return ButtonRemap.BUTTONS.map { job -> ButtonMapRow(this, job, r.buttonFor(job)) { row -> startMapping(row) { takeButton(row, it) } } } +
             ActionRow(this, ButtonRemap.RESET_ROW,
                 if (r.isIdentity) "Every function is on its own button" else "Put every function back on its own button") {
                 endMapping(); if (!settings.remap.isIdentity) update(settings.copy(buttonRemap = ""))
             }
     }
 
+    private fun shortcutRows(): List<SettingRow> {
+        val r = settings.remap
+        val keys = settings.shortcutKeys
+        return Shortcut.values().map { s ->
+            ShortcutRow(this, s, keys.combo(s, r)) { row -> startMapping(row) { takeShortcut(row, it) } }
+        } + ActionRow(this, ShortcutKeys.RESET_ROW,
+            if (keys.isDefault) "Every shortcut is on its usual button" else "Put every shortcut back on its usual button") {
+            endMapping(); if (!settings.shortcutKeys.isDefault) update(settings.copy(shortcuts = ""))
+        }
+    }
+
     /** The row waiting for a button, and since when (the A that started it is still being let go). */
-    private var mapping: ButtonMapRow? = null
+    private var mapping: ListensForButton? = null
+    private var mappingTake: ((Int) -> Unit)? = null
     private var mappingSince = 0L
     /** After a button is taken: its own let-go, and a trigger's twin signal, mustn't reach Settings. */
     private var mappingEatUp = -1
     private var mappingQuietUntil = 0L
     private val mappingTimeout = Runnable { endMapping(); feedback.back() }
 
-    private fun startMapping(row: ButtonMapRow) {
+    private fun startMapping(row: ListensForButton, take: (Int) -> Unit) {
         endMapping()
         mapping = row
+        mappingTake = take
         mappingSince = SystemClock.uptimeMillis()
         row.listen(true)
         scroll.postDelayed(mappingTimeout, MAPPING_WAIT_MS)
@@ -302,20 +315,34 @@ class SettingsActivity : Activity() {
         scroll.removeCallbacks(mappingTimeout)
         mapping?.listen(false)
         mapping = null
+        mappingTake = null
     }
 
-    /** [button] pressed while waiting: it gets the row's function (a swap with the button that had it). */
     private fun takeMapping(button: Int, raw: Int) {
         val row = mapping ?: return
+        val take = mappingTake ?: return
         endMapping()
         mappingEatUp = raw
         mappingQuietUntil = SystemClock.uptimeMillis() + MAPPING_QUIET_MS
         if (button == KeyEvent.KEYCODE_BUTTON_L2) jumpLt = true          // its axis mustn't jump a section
         if (button == KeyEvent.KEYCODE_BUTTON_R2) jumpRt = true
+        take(button)
+        showRowAgain(row.rowTitle, flash = true)
+    }
+
+    /** Button mapping: [button] gets the row's function (a swap with the button that had it). */
+    private fun takeButton(row: ButtonMapRow, button: Int) {
         feedback.confirm()
         val next = settings.remap.with(button, row.job)
         if (next != settings.remap) update(settings.copy(buttonRemap = next.save()))
-        showRowAgain(row.rowTitle, flash = true)
+    }
+
+    private fun takeShortcut(row: ShortcutRow, button: Int) {
+        val key = settings.remap.role(button)
+        if (key == ShortcutKeys.SHIFT) return feedback.back()
+        feedback.confirm()
+        val next = settings.shortcutKeys.with(row.shortcut, key)
+        if (next != settings.shortcutKeys) update(settings.copy(shortcuts = next.save()))
     }
 
     /** A press while a row waits (or just after): null when it's not for Button mapping. */
@@ -1512,7 +1539,8 @@ class SettingsActivity : Activity() {
                 Language.values().map { it.label }, settings.language1.ordinal) {
                 update(settings.copy(language1 = Language.values()[it], activeLanguage = 0))
             },
-            StepperRow(this, "Second language", say("Switch while typing: hold {R2} and press {L2}",
+            StepperRow(this, "Second language", say(settings.shortcutKeys.combo(Shortcut.LANGUAGE)?.let { "Switch while typing: $it" }
+                    ?: "Switch while typing: give it a shortcut in Device, Shortcuts",
                     remote = "Optional. Switching between languages needs a controller"),
                 extraLanguageOptions(), extraIndex(settings.language2)) {
                 update(settings.copy(language2 = extraFrom(it), activeLanguage = 0))
@@ -1577,7 +1605,7 @@ class SettingsActivity : Activity() {
                 settings.selectAllButton) {
                 update(settings.copy(selectAllButton = it))
             },
-            if (controls.remote) null else ToggleRow(this, "Undo shortcut", "Hold {R2} and press {X}",
+            if (controls.remote) null else ToggleRow(this, "Undo shortcut", settings.shortcutKeys.combo(Shortcut.UNDO) ?: "Off: give it a button in Device, Shortcuts",
                 settings.undoCombo) {
                 update(settings.copy(undoCombo = it))
             }
@@ -1673,25 +1701,31 @@ class SettingsActivity : Activity() {
             GuideRow(this, "Enter · Search · Go", "{START}"),
             GuideRow(this, "Close the keyboard · leave select mode or the clipboard", "{B}")
         )
+        val keys = settings.shortcutKeys
         val letters = mutableListOf(GuideRow(this, "One capital letter", "{R2} + {A}"))
         if (settings.holdAccents) letters += GuideRow(this, "Accents · hold, then choose", "hold {A}")
-        letters += GuideRow(this, "Accent the last letter · press again for more", "{R2} + {Y}")
+        keys.combo(Shortcut.ACCENT)?.let { letters += GuideRow(this, "Accent the last letter · press again for more", it) }
         letters += GuideRow(this, if (settings.smartKeys) "Numbers and symbols · letters in number-only boxes" else "Numbers and symbols", "{L2}")
-        if (settings.languages.size > 1)
-            letters += GuideRow(this, "Switch language (${settings.languages.joinToString(" → ") { it.label }})", "{R2} + {L2}")
+        if (settings.languages.size > 1) keys.combo(Shortcut.LANGUAGE)?.let {
+            letters += GuideRow(this, "Switch language (${settings.languages.joinToString(" → ") { it.label }})", it)
+        }
         val words = if (!settings.wordSuggestions) emptyList() else listOf(if (controls.sticks)
             GuideRow(this, "Take the first suggested word · press the stick in", "{R3}")
             else GuideRow(this, "Take a suggested word", "up, then {A}"))
         val typo = mutableListOf(
-            GuideRow(this, "Move the text cursor", "{L1} {R1}"),
-            GuideRow(this, "Jump a whole word", "{R2} + {L1} {R1}")
+            GuideRow(this, "Move the text cursor", "{L1} {R1}")
         )
+        val wordKeys = listOfNotNull(keys.keyOf(Shortcut.WORD_LEFT), keys.keyOf(Shortcut.WORD_RIGHT))
+        if (wordKeys.isNotEmpty())
+            typo += GuideRow(this, "Jump a whole word", "${ButtonRemap.badge(ShortcutKeys.SHIFT)} + ${wordKeys.joinToString(" ") { ButtonRemap.badge(it) }}")
         if (settings.rightStick && controls.sticks) {
             typo.add(1, GuideRow(this, "Move the text cursor with the stick · push further to go faster", "{R3} left or right"))
             typo += GuideRow(this, "Jump a whole word with the stick", "{R2} + {R3} left or right")
             typo += GuideRow(this, "Go to the start or end · a line in long text", "{R3} up or down")
         }
-        if (settings.undoCombo) typo += GuideRow(this, "Undo", "{R2} + {X}")
+        if (settings.undoCombo) keys.combo(Shortcut.UNDO)?.let { typo += GuideRow(this, "Undo", it) }
+        val listed = setOf(Shortcut.WORD_LEFT, Shortcut.WORD_RIGHT, Shortcut.ACCENT, Shortcut.UNDO, Shortcut.LANGUAGE)
+        Shortcut.values().filter { it !in listed }.forEach { s -> keys.combo(s)?.let { typo += GuideRow(this, s.title, it) } }
         val copy = listOf(
             GuideRow(this, "Select text", "{SELECT}"),
             GuideRow(this, "Select everything", "{SELECTx2}")
@@ -1754,6 +1788,7 @@ class SettingsActivity : Activity() {
             )),
             // Button mapping (ButtonRemap.kt): pick a function, then press its button. A remote has no buttons to map
             Section(ButtonRemap.SECTION, if (c.remote) emptyList() else mapRows()),
+            Section(ShortcutKeys.SECTION, if (c.remote) emptyList() else shortcutRows()),
             Section("Controls", (if (c.sticks) listOf(
             SliderRow(this, "Stick speed", "How fast the left stick moves the highlight. A\u00A0lighter push goes slower",
                 0, 4, settings.stickSpeed, { STICK_LABELS[it] }) {

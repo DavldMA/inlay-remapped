@@ -51,9 +51,13 @@ object TextOps {
     }
 
     /** Ctrl+Z: the standard undo shortcut most text boxes and browsers understand. */
-    fun undo(ic: InputConnection) {
+    fun undo(ic: InputConnection) = ctrlZ(ic, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON)
+
+    /** Ctrl+Shift+Z: redo, in the apps that have it. */
+    fun redo(ic: InputConnection) = ctrlZ(ic, KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON or KeyEvent.META_SHIFT_ON or KeyEvent.META_SHIFT_LEFT_ON)
+
+    private fun ctrlZ(ic: InputConnection, meta: Int) {
         val now = SystemClock.uptimeMillis()
-        val meta = KeyEvent.META_CTRL_ON or KeyEvent.META_CTRL_LEFT_ON
         ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_Z, 0, meta))
         ic.sendKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_Z, 0, meta))
     }

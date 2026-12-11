@@ -2337,7 +2337,8 @@ class KeyGridView(context: Context) : View(context) {
     private fun accentOn(bg: Int): Int =
         if (Contrast.ratio(colAccent, bg) >= 3.0) colAccent else Contrast.inkFor(bg)
 
-    private val undoOnDelete get() = heldShift && settings.undoCombo
+    private val undoOnDelete get() = heldShift && settings.undoCombo &&
+        settings.shortcutKeys.keyOf(Shortcut.UNDO) == android.view.KeyEvent.KEYCODE_BUTTON_X
 
     private fun drawKeyContent(canvas: Canvas, key: Key, rect: RectF, focused: Boolean) {
         val bg = visibleBg(key, focused)
@@ -2456,20 +2457,27 @@ class KeyGridView(context: Context) : View(context) {
         set(v) { if (field != v) { field = v; if (comboFade > 0f) invalidate() } }
 
     private fun comboChips(): List<List<HintPart>> {
-        val accent = if (accentReady) listOf(HintPart.Badge(ControllerButton.Y), HintPart.Text("Accent")) else null
-        val undo = if (settings.undoCombo) listOf(HintPart.Badge(ControllerButton.X), HintPart.Text("Undo")) else null
+        val keys = settings.shortcutKeys
+        fun badge(s: Shortcut) = keys.keyOf(s)?.let { ButtonRemap.BUTTON_OF[it] }?.let { HintPart.Badge(it) }
+        fun chip(s: Shortcut, label: String) = badge(s)?.let { listOf(it, HintPart.Text(label)) }
+        val accent = if (accentReady) chip(Shortcut.ACCENT, "Accent") else null
+        val undo = if (settings.undoCombo) chip(Shortcut.UNDO, "Undo") else null
         // Languages with accented letters need the accent tip more than undo, so it comes first.
         // Chips that don't fit are dropped from the end.
         val accentsMatter = settings.language != Language.ENGLISH
-        val switchLanguage = if (settings.languages.size > 1)
-            listOf(HintPart.Badge(ControllerButton.L2), HintPart.Text("Language")) else null
+        val switchLanguage = if (settings.languages.size > 1) chip(Shortcut.LANGUAGE, "Language") else null
+        val words = listOfNotNull(badge(Shortcut.WORD_LEFT), badge(Shortcut.WORD_RIGHT))
+        val capital = if (keys.shortcutFor(android.view.KeyEvent.KEYCODE_BUTTON_A) == null)
+            listOf(HintPart.Badge(ControllerButton.A), HintPart.Text("Capital")) else null
+        val shown = setOf(Shortcut.WORD_LEFT, Shortcut.WORD_RIGHT, Shortcut.ACCENT, Shortcut.UNDO, Shortcut.LANGUAGE)
+        val others = Shortcut.values().filter { it !in shown }.mapNotNull { chip(it, it.title) }
         return listOfNotNull(
-            listOf(HintPart.Badge(ControllerButton.L1), HintPart.Badge(ControllerButton.R1), HintPart.Text("Jump word")),
-            listOf(HintPart.Badge(ControllerButton.A), HintPart.Text("Capital")),
+            if (words.isEmpty()) null else words + HintPart.Text("Jump word"),
+            capital,
             if (accentsMatter) accent else undo,
             switchLanguage,
             if (accentsMatter) undo else accent
-        )
+        ) + others
     }
 
     /** Shown on the space bar in select mode, most useful first. */

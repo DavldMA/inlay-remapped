@@ -407,6 +407,7 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
         rightTriggerDown = false
         leftTriggerDown = false
         movedTriggersDown.clear()
+        shortcutsDown.clear()
         gridView?.setHeldShift(false)
     }
 
@@ -817,16 +818,52 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
         }
     }
 
-    private fun startCursor(dir: Int) {
+    private fun startCursor(dir: Int, words: Boolean = false) {
         cursorRepeater.start(
             firstDelay = CURSOR_DELAY_MS,
             intervalFor = { n -> max(CURSOR_FASTEST_MS, CURSOR_START_MS - n * 8L) }
         ) {
-            if (r2Held) {
-                r2UsedAsModifier = true
+            if (words) {
                 if (!atTextEdge(dir)) { feedback.move(); jumpWord(dir) }
             } else if (moveCursor(dir)) feedback.move()
         }
+    }
+
+    /** Shortcut keys still held, so their repeats and let-go do nothing else. */
+    private val shortcutsDown = HashMap<Int, Shortcut>()
+
+    /** Runs the shortcut on [key] (a function, after Button mapping). Null when there's none, or it can't work here. */
+    private fun runShortcut(key: Int): Shortcut? {
+        val s = settings.shortcutKeys.shortcutFor(key) ?: return null
+        if (s == Shortcut.UNDO && !settings.undoCombo) return null
+        if (s == Shortcut.LANGUAGE && settings.languages.size <= 1) return null
+        r2UsedAsModifier = true
+        when (s) {
+            Shortcut.WORD_LEFT -> startCursor(-1, words = true)
+            Shortcut.WORD_RIGHT -> startCursor(1, words = true)
+            Shortcut.ACCENT -> cycleAccent()
+            Shortcut.UNDO -> undo()
+            Shortcut.LANGUAGE -> switchLanguage()
+            Shortcut.REDO -> {
+                currentInputConnection?.let { TextOps.redo(it) }
+                feedback.on()
+                scheduleAppSync()
+            }
+            Shortcut.SELECT_ALL -> selectAll()
+            Shortcut.COPY -> { feedback.on(); onTool(Tool.COPY) }
+            Shortcut.CUT -> { feedback.delete(); onTool(Tool.CUT) }
+            Shortcut.PASTE -> { feedback.on(); onTool(Tool.PASTE) }
+            Shortcut.CLIPBOARD -> { feedback.on(); onTool(Tool.HISTORY) }
+            Shortcut.DELETE_WORD -> {
+                currentInputConnection?.let { TextOps.deleteWordBefore(it) }
+                feedback.delete()
+                if (selecting) exitSelectMode(collapse = false)
+                scheduleAppSync()
+            }
+            Shortcut.VOICE -> onTool(Tool.VOICE)
+            Shortcut.SETTINGS -> onTool(Tool.SETTINGS)
+        }
+        return s
     }
 
     // =====================================================================
@@ -931,6 +968,12 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
         // Accents open: any button except the D-pad, A and B types what's showing, then does its usual job
         if (first && grid.isAccentsOpen() && keyCode !in ACCENT_KEYS) grid.commitAccents()
 
+        // LT's shortcut is taken in onL2, which its joystick signal reaches without coming through here
+        if (r2Held && keyCode != KeyEvent.KEYCODE_BUTTON_L2 && !grid.isClipsOpen()) {
+            if (!first && keyCode in shortcutsDown) return true
+            if (first) runShortcut(keyCode)?.let { shortcutsDown[keyCode] = it; return true }
+        }
+
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_UP -> if (first) startNav(0, -1, fromStick = false)
             KeyEvent.KEYCODE_DPAD_DOWN -> if (first) startNav(0, 1, fromStick = false)
@@ -947,10 +990,7 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
             KeyEvent.KEYCODE_BUTTON_X -> if (first) onXButton(grid)
             KeyEvent.KEYCODE_BUTTON_Y -> if (first) {
                 if (grid.isClipsOpen()) pinFocusedClip(grid)
-                else if (r2Held) {
-                    r2UsedAsModifier = true
-                    cycleAccent()
-                } else {
+                else {
                     feedback.space()
                     onText(" ")
                 }
@@ -993,6 +1033,10 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
 
     private fun keyUp(keyCode: Int, event: KeyEvent, rawCode: Int): Boolean {
         if (gridView == null || !isInputViewShown) return super.onKeyUp(rawCode, event)
+        shortcutsDown.remove(keyCode)?.let {
+            if (it == Shortcut.WORD_LEFT || it == Shortcut.WORD_RIGHT) cursorRepeater.stop()
+            return true
+        }
         when (keyCode) {
             KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
             KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> stopNav()
@@ -1025,10 +1069,6 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
                 if (r.undone) feedback.on() else feedback.delete()
                 handler.removeCallbacks(clipTick)
                 if (clipRemoval.pending != null) handler.postDelayed(clipTick, ClipRemoval.TICK_MS)
-            }
-            r2Held && settings.undoCombo -> {
-                r2UsedAsModifier = true
-                undo()
             }
             else -> startDelete()
         }
@@ -1071,12 +1111,7 @@ class GridKeyboardService : InputMethodService(), KeyGridView.Listener {
         if (now - lastL2Time < TRIGGER_DEDUPE_MS) return
         lastL2Time = now
         gridView?.commitAccents()
-        // Hold RT + LT: next language (when more than one is picked in Settings)
-        if (r2Held && settings.languages.size > 1) {
-            r2UsedAsModifier = true
-            switchLanguage()
-            return
-        }
+        if (r2Held && runShortcut(KeyEvent.KEYCODE_BUTTON_L2) != null) return
         ltHeld = true
         ltUsed = false
         gridView?.quickLayerStart()
